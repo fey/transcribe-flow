@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Транскрибация аудио/видео на локальной GPU через faster-whisper.
+#   transcribe                 — все записи в ~/Videos за последнюю неделю, у которых ещё нет .srt
+#   transcribe файл1 файл2 ... — конкретные файлы
+# srt кладётся рядом с исходником. Переопределить: MODEL=large-v3 LANG_=en FORMAT=txt transcribe ...
+# Python, .venv, кэш uv и модели живут внутри репозитория, снаружи нужен только uv.
+set -euo pipefail
+
+root=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
+export UV_PROJECT="$root" UV_CACHE_DIR="$root/.cache/uv" \
+  UV_PYTHON_INSTALL_DIR="$root/.cache/python" UV_PYTHON_PREFERENCE=only-managed \
+  HF_HOME="$root/.cache/huggingface"
+uv sync --quiet
+
+nv="$root/.venv/lib/python3.12/site-packages/nvidia"
+export LD_LIBRARY_PATH="$nv/cublas/lib:$nv/cudnn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
+if [ $# -eq 0 ]; then
+  while IFS= read -r -d '' f; do
+    [ -e "${f%.*}.srt" ] && continue
+    [[ $f == *.mkv && -e ${f%.mkv}.m4a ]] && continue # аудио уже вытащено — берём .m4a
+    set -- "$@" "$f"
+  done < <(find ~/Videos -maxdepth 1 -type f \( -name '*.mkv' -o -name '*.mp4' -o -name '*.m4a' \) -mtime -7 -print0 | sort -z)
+  [ $# -eq 0 ] && { echo "Нечего транскрибировать: всё за неделю уже с .srt"; exit 0; }
+fi
+
+for f in "$@"; do
+  echo "-> $f"
+  "$root/.venv/bin/whisper-ctranslate2" "$f" \
+    --model "${MODEL:-large-v3-turbo}" \
+    --language "${LANG_:-ru}" \
+    --device cuda --compute_type float16 \
+    --output_format "${FORMAT:-srt}" \
+    --output_dir "$(dirname "$f")"
+done
