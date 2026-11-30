@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Транскрибация аудио/видео на локальной GPU через faster-whisper.
+# Транскрибация аудио/видео на локальной GPU. Русский и английский распознаёт GigaAM-v4, остальные языки faster-whisper.
 #   transcribe                 — все записи в ~/Videos за последнюю неделю, у которых ещё нет .srt
 #   transcribe файл1 файл2 ... — конкретные файлы
-# srt кладётся рядом с исходником. Переопределить: MODEL=large-v3 LANG_=en FORMAT=txt transcribe ...
-# Python, .venv, кэш uv и модели живут внутри репозитория, снаружи нужен только uv.
+# Результат кладётся рядом с исходником. Переопределить: MODEL=whisper LANG_=en FORMAT=txt transcribe ...
+# Python, .venv, кэш uv и модели живут внутри репозитория, снаружи нужны uv и ffmpeg.
 set -euo pipefail
 
 root=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
@@ -24,11 +24,20 @@ if [ $# -eq 0 ]; then
   [ $# -eq 0 ] && { echo "Нечего транскрибировать: всё за неделю уже с .srt"; exit 0; }
 fi
 
+model=${MODEL:-gigaam}
+lang=${LANG_:-ru}
+
+# GigaAM-v4 знает только русский и английский, остальные языки уходят в Whisper.
+if [[ $model == gigaam && ($lang == ru || $lang == en) ]]; then
+  exec "$root/.venv/bin/python" "$root/gigaam_cli.py" "${FORMAT:-srt}" "$root/.cache/gigaam" "$@"
+fi
+
+[[ $model == gigaam || $model == whisper ]] && model=large-v3-turbo
 for f in "$@"; do
   echo "-> $f"
   "$root/.venv/bin/whisper-ctranslate2" "$f" \
-    --model "${MODEL:-large-v3-turbo}" \
-    --language "${LANG_:-ru}" \
+    --model "$model" \
+    --language "$lang" \
     --device cuda --compute_type float16 \
     --output_format "${FORMAT:-srt}" \
     --output_dir "$(dirname "$f")"
