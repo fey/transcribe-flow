@@ -4,9 +4,6 @@ version = "0.1.0"
 requires-python = "==3.12.*"
 dependencies = [
     "gigaam[torch] @ git+https://github.com/salute-developers/GigaAM@e9bbf2e773eedd217c6f0d3b89b9728c41332b7d",
-    "whisper-ctranslate2",
-    "nvidia-cublas-cu12",
-    "nvidia-cudnn-cu12==9.*",
 ]
 
 [tool.uv]

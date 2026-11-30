@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
-# Транскрибация аудио/видео на локальной GPU. Русский и английский распознаёт GigaAM-v4, остальные языки faster-whisper.
+# Транскрибация русского и английского аудио/видео на локальной GPU моделью GigaAM-v4.
 #   transcribe                 — все записи в ~/Videos за последнюю неделю, у которых ещё нет .srt
 #   transcribe файл1 файл2 ... — конкретные файлы
-# Результат кладётся рядом с исходником. Переопределить: MODEL=whisper LANG_=en FORMAT=txt transcribe ...
+# Результат кладётся рядом с исходником. Формат меняется так: FORMAT=txt transcribe ...
 # Python, .venv, кэш uv и модели живут внутри репозитория, снаружи нужны uv и ffmpeg.
 set -euo pipefail
 
 root=$(cd "$(dirname "$(readlink -f "$0")")" && pwd)
 export UV_PROJECT="$root" UV_CACHE_DIR="$root/.cache/uv" \
-  UV_PYTHON_INSTALL_DIR="$root/.cache/python" UV_PYTHON_PREFERENCE=only-managed \
-  HF_HOME="$root/.cache/huggingface"
+  UV_PYTHON_INSTALL_DIR="$root/.cache/python" UV_PYTHON_PREFERENCE=only-managed
 uv sync --quiet
-
-nv="$root/.venv/lib/python3.12/site-packages/nvidia"
-export LD_LIBRARY_PATH="$nv/cublas/lib:$nv/cudnn/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 
 if [ $# -eq 0 ]; then
   while IFS= read -r -d '' f; do
@@ -24,21 +20,4 @@ if [ $# -eq 0 ]; then
   [ $# -eq 0 ] && { echo "Нечего транскрибировать: всё за неделю уже с .srt"; exit 0; }
 fi
 
-model=${MODEL:-gigaam}
-lang=${LANG_:-ru}
-
-# GigaAM-v4 знает только русский и английский, остальные языки уходят в Whisper.
-if [[ $model == gigaam && ($lang == ru || $lang == en) ]]; then
-  exec "$root/.venv/bin/python" "$root/gigaam_cli.py" "${FORMAT:-srt}" "$root/.cache/gigaam" "$@"
-fi
-
-[[ $model == gigaam || $model == whisper ]] && model=large-v3-turbo
-for f in "$@"; do
-  echo "-> $f"
-  "$root/.venv/bin/whisper-ctranslate2" "$f" \
-    --model "$model" \
-    --language "$lang" \
-    --device cuda --compute_type float16 \
-    --output_format "${FORMAT:-srt}" \
-    --output_dir "$(dirname "$f")"
-done
+exec "$root/.venv/bin/python" "$root/gigaam_cli.py" "${FORMAT:-srt}" "$root/.cache/gigaam" "$@"
