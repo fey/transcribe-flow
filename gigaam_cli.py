@@ -5,7 +5,10 @@
 """
 
 import json
+import subprocess
 import sys
+import tempfile
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import gigaam
@@ -14,6 +17,18 @@ MODEL = "v4_rnnt"
 FORMATS = ("srt", "vtt", "txt", "json")
 # Длинную реплику режем на субтитры по словам, чтобы строка помещалась на экран.
 MAX_CUE_CHARS = 84
+# OBS пишет общий звук на дорожку 1, микрофон на дорожку 2, звук системы на дорожку 3.
+# Номера ниже считают аудиопотоки файла с нуля.
+SPEAKER_TRACKS = {1: "Я", 2: "Собеседник"}
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+    words: list = field(default_factory=list)
+    speaker: str | None = None
 
 
 def timestamp(seconds: float, sep: str) -> str:
@@ -30,7 +45,7 @@ def cues(segments):
         if not seg.text.strip():
             continue
         if len(seg.text) <= MAX_CUE_CHARS or not seg.words:
-            yield seg.start, seg.end, seg.text
+            yield seg.start, seg.end, labeled(seg, seg.text)
             continue
         words = seg.words
         ends, total = [], 0
@@ -43,15 +58,22 @@ def cues(segments):
         )
         for a, b in zip([0, *cuts], [*cuts, len(words)]):
             chunk = words[a:b]
-            yield chunk[0].start, chunk[-1].end, " ".join(w.text for w in chunk)
+            yield chunk[0].start, chunk[-1].end, labeled(seg, " ".join(w.text for w in chunk))
+
+
+def labeled(seg, text: str) -> str:
+    return f"{seg.speaker}: {text}" if seg.speaker else text
 
 
 def write(segments, base: Path, fmt: str) -> None:
     out = base.with_suffix(f".{fmt}")
     if fmt == "txt":
-        text = "".join(f"{seg.text}\n" for seg in segments)
+        text = "".join(f"{labeled(seg, seg.text)}\n" for seg in segments)
     elif fmt == "json":
-        data = [{"start": s.start, "end": s.end, "text": s.text} for s in segments]
+        data = [
+            {"start": s.start, "end": s.end, **({"speaker": s.speaker} if s.speaker else {}), "text": s.text}
+            for s in segments
+        ]
         text = json.dumps(data, ensure_ascii=False, indent=1) + "\n"
     elif fmt == "srt":
         text = "".join(
@@ -78,11 +100,39 @@ def main() -> None:
     def vad(audio):
         return vad_model.speech_probs(audio).numpy()
 
+    def recognize(path, speaker=None):
+        result = model.transcribe_longform(path, word_timestamps=True, vad=vad)
+        return [Segment(s.start, s.end, s.text, s.words or [], speaker) for s in result["e2e"].segments]
+
     for f in files:
         print(f"-> {f}")
-        result = model.transcribe_longform(f, word_timestamps=True, vad=vad)
+        if audio_streams(f) > max(SPEAKER_TRACKS):
+            segments = []
+            with tempfile.TemporaryDirectory() as tmp:
+                for index, speaker in SPEAKER_TRACKS.items():
+                    track = Path(tmp, f"{index}.wav")
+                    extract(f, index, track)
+                    segments += recognize(str(track), speaker)
+            segments.sort(key=lambda s: s.start)
+        else:
+            segments = recognize(f)
         for one in formats:
-            write(result["e2e"].segments, Path(f), one)
+            write(segments, Path(f), one)
+
+
+def audio_streams(path: str) -> int:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0", path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    return len(out.split())
+
+
+def extract(path: str, index: int, out: Path) -> None:
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-i", path, "-map", f"0:a:{index}", "-ac", "1", "-ar", "16000", str(out)],
+        check=True,
+    )
 
 
 if __name__ == "__main__":
