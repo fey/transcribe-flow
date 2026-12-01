@@ -5,6 +5,7 @@
 """
 
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -113,11 +114,36 @@ def main() -> None:
                     track = Path(tmp, f"{index}.wav")
                     extract(f, index, track)
                     segments += recognize(str(track), speaker)
+            segments = drop_echo(segments)
             segments.sort(key=lambda s: s.start)
         else:
             segments = recognize(f)
         for one in formats:
             write(segments, Path(f), one)
+
+
+def words_of(text: str) -> set[str]:
+    return {w for w in re.findall(r"\w+", text.lower().replace("ё", "е"))}
+
+
+def drop_echo(segments: list[Segment]) -> list[Segment]:
+    """Убирает реплики микрофона, которые повторяют звук системы из колонок.
+
+    Реплика считается эхом, если она по времени лежит внутри реплики собеседника
+    и все её слова встречаются у собеседника.
+    """
+    me, other = SPEAKER_TRACKS[1], SPEAKER_TRACKS[2]
+    others = [s for s in segments if s.speaker == other]
+
+    def echo(seg: Segment) -> bool:
+        words = words_of(seg.text)
+        for o in others:
+            overlap = min(seg.end, o.end) - max(seg.start, o.start)
+            if overlap >= 0.5 * (seg.end - seg.start) and words <= words_of(o.text):
+                return True
+        return False
+
+    return [s for s in segments if s.speaker != me or not echo(s)]
 
 
 def audio_streams(path: str) -> int:
